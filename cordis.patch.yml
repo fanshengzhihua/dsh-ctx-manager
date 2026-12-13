@@ -1,0 +1,16 @@
+# dsh-ctx-manager bundle patch
+#
+# This bundle inserts ONE row: the plugin itself, on the host plane. Every
+# session sees the context tools regardless of the agent preset it composes
+# from — a preset's `plugins` list is complete and has no inheritance
+# mechanism (dsh-agent-preset-registry/src/definition.ts, PresetDefinition),
+# so mounting at the preset plane would require shipping a verbatim copy of a
+# preset. Mounting here keeps the bundle a plain plugin.
+#
+# Default compression (compaction-basic) stays at the shipped threshold
+# (0.8); this bundle does not touch it. Rows nested inside an agent preset
+# cannot be addressed by any patch layer, so changing that threshold means
+# copying the preset you use and editing its compaction-basic config.
+- insert:
+    - id: ctx-manager
+      name: dsh-ctx-manager

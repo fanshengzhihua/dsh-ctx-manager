@@ -1,0 +1,48 @@
+{
+  "name": "dsh-ctx-manager",
+  "version": "0.1.0",
+  "description": "Context tools for DeepSeek Harness: inspect the context, rewrite a range of it, and condense a stretch of process into one line — plus a per-turn context meter.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "prompt",
+    "icon.svg",
+    "README.md",
+    "CHANGELOG.md",
+    "scripts",
+    "tests"
+  ],
+  "icon": "./icon.svg",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "context",
+    "context-management"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fanshengzhihua/dsh-ctx-manager.git"
+  },
+  "license": "MIT",
+  "engines": {
+    "dsh": ">=0.3.0-0"
+  },
+  "devDependencies": {
+    "js-yaml": "^4.1.0"
+  }
+}
