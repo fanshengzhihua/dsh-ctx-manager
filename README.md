@@ -4,6 +4,8 @@
 
 它们让模型在上下文涨满之前自己动手收拾，而不是等兜底压缩被动触发。
 
+插件只提供能力：模型遵循什么压缩策略，得由你提供，要自行放进 AGENTS.md 中。仓库里带了一份《默认压缩策略》，可以直接用。默认情况下，模型在上下文达到 160000 token（1M 窗口下约 16%）时会开始考虑压缩。
+
 ## 装了什么
 
 | 工具 | 作用 |
@@ -50,7 +52,7 @@ dsh plugin --profile desktop add link:D:/path/to/dsh-ctx-manager
 
 ## 配置
 
-`meter.adviceLine`——仪表显示的百分比分母，默认 `160000`。嫌建议线太紧或太松，改这个数即可。
+`meter.adviceLine`——仪表显示的百分比分母，默认 `160000`（1M 窗口下约 16%）。嫌太紧或太松，改 `index.js` 里的 `METER_ADVICE`；插件也支持用配置 `meter.adviceLine` 覆盖。
 
 三个工具的描述支持覆盖（`config.inspect` / `config.edit` / `config.room`），用于微调措辞，一般不需要动。
 
