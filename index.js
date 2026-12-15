@@ -76,12 +76,11 @@ const SEARCH_BEFORE = 40
 const SEARCH_AFTER = 80
 
 const INSPECT_DESCRIPTION = [
-  '你可以自行决定何时查看上下文，不必每轮征求同意。',
-  '查看这个会话的上下文，只读。',
-  'structure：总量、窗口、最近一次请求的压力（与仪表同源，非实时）、可压的部分与下一次请求的预计、按用途的 token 分布、重复内容。',
-  'range：按表面位置列出节点，每个节点给 seq、类型、来源、大小和开头（省略范围时从第一条起，最多 200 行，截断会说明）。',
-  'search：在上下文和被替换掉的原文里搜关键词，返回命中的 seq 与上下文。',
-  'past：读回被替换掉的原文（不给范围列每次替换，给范围打印全文，一次最多 3 万字符）。',
+  '查看当前会话的上下文，只读，不改变任何东西。',
+  'structure：整体形状——总量、窗口、最近一次请求的压力（是最近一次请求的数字，不是当下）、可压的部分与下一次请求的预计、按用途的 token 分布、重复内容。',
+  'range：按表面位置列出节点，每条给 seq、类型、来源、大小和开头；省略范围从第一条起，默认 200 行，lines 可调到 500；超出会说明截断。',
+  'search：在上下文和被替换掉的原文里搜关键词，返回命中的 seq 与上下文；思维链也算正文；一次最多列 40 条命中（会说明还剩多少）。',
+  'past：读回被替换掉的原文；不带范围列每次替换并分组（最多 20 次替换、60 个节点），带范围打印全文，一次最多 3 万字符。',
 ].join('\n')
 
 const INSPECT_PARAMETERS = {
@@ -113,11 +112,13 @@ const INSPECT_PARAMETERS = {
 }
 
 const EDIT_DESCRIPTION = [
-  '你可以自行决定何时改写上下文，不必每轮征求同意。',
-  '把当前上下文里的一段或多段换成你写的文字：换进去的内容以 user 消息落在原位（写成你希望它读起来的样子，别模仿用户的口吻）。',
-  '原文不会丢（查 context_inspect 的 past 视图可读回）。',
-  '一处不合法整次不写：不能拆开一次工具调用和它的结果，也不能盖住表面第一条系统消息（系统提示，宿主保护、改不了；其余系统消息可以改）或整理室的起点；拒绝拆开时，找得到就给可照抄的最近切点。',
-  '从最早那处改动往后替换；改大也照写，别为省而犹豫。改完会报落位位置、前后 token 与改后表面字符量（原文在 past 可读回）。',
+  '把上下文里的一段或多段换成你写的文字。换进去的内容以 user 消息落在原位，写成你希望它读起来的样子，别模仿用户的口吻。',
+  '原文不会丢，context_inspect 的 past 视图读得回。',
+  '一处不合法则整次不写：不能拆开一次工具调用和它的结果，不能盖住表面第一条系统消息（宿主保护）或整理室的起点；切点会把一次工具调用和它的结果分到两边时，会给出最近的合法切点。',
+  '按表面位置取段：from 在表面上排在 to 之前即可；同一个节点只换这一条；区间不能重叠；text 不能为空。',
+  '改一处也写成数组；一次带多处是同一个请求，按同一份表面一起校验，不会改一半。',
+  '改完报落位位置、被替换原文的 seq 范围（past 按这个读全文）、前后 token 和改后表面字符量。',
+  'dryRun 为 true 时只校验和预估，不写入。',
 ].join('\n')
 
 const EDIT_PARAMETERS = {
@@ -139,6 +140,10 @@ const EDIT_PARAMETERS = {
         },
       },
     },
+    dryRun: {
+      type: 'boolean',
+      description: '为 true 时只校验、只预估，不写入上下文（返回若执行会改哪里、token 前后估多少）；默认 false，照常替换。',
+    },
   },
 }
 
@@ -146,14 +151,12 @@ const EDIT_PARAMETERS = {
 const ROOM_NOTE_MAX_CHARS = 6000
 
 const ROOM_DESCRIPTION = [
-  '你可以自行决定何时进整理室，不必每轮征求同意。',
-  '先进入，再动手：它是一段工作的容器。整理上下文时，默认先使用整理室。start 之后产生的上下文——你在里面的查找、修改、思考——退出时收成一句话（note），只留结论；用户消息也会一起收走，要保留什么写进这句话。原文与过程仍可从日志查回。',
-  '适合「要调研某段历史、并且顺手把它改掉」的活：一边用 context_inspect 看、一边用 context_edit 改，最后写一句结论退出，废料全部收走。',
-  'move 把起点挪到另一个 seq：先 start、发现哪段该收、再 move 过去（往回扩、往后缩都行）；起点必须能切开一次完整的工具调用对、不能是系统消息。',
-  'end 把区间收走（含推理、工具调用与结果、期间换进去的文字），最新一条系统消息留在表面、收尾停在它之前；note 是唯一出口，收尾在下一步生效。',
-  '整段都不想收了，用 cancel 退出来，跟没进去过一样；进错了段用 move 改起点，不用退。',
-  '压力到兜底线的九成时它自动作废；上一个整理还没收尾时，start 会被拒。',
-  '原文不会丢：end 后查 context_inspect 的 past 视图可读回（带 from/to 给全文）。',
+  '整理室是一段工作的容器：进去之后照常翻查改，退出时把整段过程浓缩成一段摘要——这段摘要写多准，取决于你在里面看了多少。原文和过程仍可从日志读回。',
+  'start：进入，记一个起点；已在里面时 start 不重开，要重开先 cancel。',
+  'move：把起点挪到另一个 seq——往回扩、往后缩都行；起点必须能切开一次完整的工具调用对，不能是系统消息。',
+  'end：退出，从起点到最新一条系统消息之前整段（含推理、工具调用与结果、期间换进去的文字，用户消息也在内）被 note 替换。note 是唯一出口，收尾在下一步生效。',
+  'cancel：整段都不想收了，退出来，过程原样留在表面、不替换；进错了段用 move 改起点，不用退。',
+  '上下文接近兜底压缩线时它自动作废（插件按窗口 80% 估算；真实兜底线由预设决定、可能更早，兜底压缩也可能先把整理室里的内容压走）。上一个整理还没收尾时 start 会被拒。',
 ].join('\n')
 
 const ROOM_PARAMETERS = {
@@ -168,7 +171,7 @@ const ROOM_PARAMETERS = {
     },
     note: {
       type: 'string',
-      description: `end 用：这一段变成的那句话，一两句即可；不给用默认句（等于没留信息）；超过 ${ROOM_NOTE_MAX_CHARS} 字符会被拒、整理室保持开启，写短再 end。`,
+      description: `这一段变成的摘要；不给用默认句（等于没留信息）；超过 ${ROOM_NOTE_MAX_CHARS} 字符会被拒、整理室保持开启，写短再 end。`,
     },
     from: {
       type: 'number',
@@ -234,15 +237,15 @@ function parametersWith(parameters, overrides) {
 
 /**
  * Mount the tools into the calling context.
- * The bundle patch mounts this plugin at the host plane, so every session in
- * the profile sees the three tools; the registration is an effect of this
- * plugin's fiber.
+ * The bundle patch mounts this plugin at the host plane; every session in the
+ * profile sees the tools this plugin registers (inspect/edit, and room unless
+ * config.room.enabled is false). Registration is an effect of this plugin's fiber.
  * @param {import('@deepseek-ai/cordis').Context} ctx - owning context.
  * @param {unknown} config - the declaring row's `config`, if any.
  */
 export function apply(ctx, config) {
-  // 每次加载先从默认值起步：同一进程里重新挂载 / 热重载，不会串上一个实例的配置。
-  meterAdviceLine = METER_ADVICE
+  // 每个插件实例一份会话表与配置：热重载或同进程多实例时不互相串。
+  const state = createManagerState()
   const overrides = promptOverrides(config)
   const inspectPrompt = overrides.inspect
   const editPrompt = overrides.edit
@@ -253,7 +256,7 @@ export function apply(ctx, config) {
     parameters: parametersWith(INSPECT_PARAMETERS, inspectPrompt.parameters),
     output: { schema: OUTPUT_SCHEMA, render: renderText },
     async execute(args, exec) {
-      return inspect(ctx, args, exec)
+      return inspect(ctx, args, exec, state)
     },
   })
   ctx.tools.register({
@@ -262,24 +265,30 @@ export function apply(ctx, config) {
     parameters: parametersWith(EDIT_PARAMETERS, editPrompt.parameters),
     output: { schema: OUTPUT_SCHEMA, render: renderText },
     async execute(args, exec) {
-      return editContext(ctx, args, exec)
+      return editContext(ctx, args, exec, state)
     },
   })
-  ctx.tools.register({
-    name: 'context_room',
-    description: textOverride(ROOM_DESCRIPTION, roomPrompt.description),
-    parameters: parametersWith(ROOM_PARAMETERS, roomPrompt.parameters),
-    output: { schema: OUTPUT_SCHEMA, render: renderText },
-    async execute(args, exec) {
-      return roomAction(ctx, args, exec)
-    },
-  })
-  installMeter(ctx)
+  // 预设在 config.room.enabled 明确设为 false 时不注册整理室；默认仍注册。
+  const roomEnabled = !(isRecord(config) && isRecord(config.room) && config.room.enabled === false)
+  if (roomEnabled) {
+    ctx.tools.register({
+      name: 'context_room',
+      description: textOverride(ROOM_DESCRIPTION, roomPrompt.description),
+      parameters: parametersWith(ROOM_PARAMETERS, roomPrompt.parameters),
+      output: { schema: OUTPUT_SCHEMA, render: renderText },
+      async execute(args, exec) {
+        return roomAction(ctx, args, exec, state)
+      },
+    })
+  }
+  installMeter(ctx, state)
   // 建议线可按 config 覆盖：不同模型的上下文在什么水位比较好不一样。
   const meterConfig = isRecord(config) && isRecord(config.meter) ? config.meter : {}
   if (typeof meterConfig.adviceLine === 'number' && Number.isFinite(meterConfig.adviceLine) && meterConfig.adviceLine > 0) {
-    meterAdviceLine = Math.round(meterConfig.adviceLine)
+    state.adviceLine = Math.round(meterConfig.adviceLine)
   }
+  // 卸载 / 热重载后不留下这个实例的会话表；会话结束的及时清理走 session/disposed。
+  ctx.effect(() => () => disposeManagerState(state), 'ctx-manager: state')
 }
 
 // ── per-turn meter ───────────────────────────────────────────────────────────
@@ -288,14 +297,32 @@ export function apply(ctx, config) {
 const FALLBACK_RATIO = 0.8
 /** 建议线默认值：到这个量就该考虑压缩。不同模型的合适水位不同，可用 `config.meter.adviceLine` 覆盖。 */
 const METER_ADVICE = 160000
-/** 当前生效的建议线（`apply` 时按 config 覆盖）。 */
-let meterAdviceLine = METER_ADVICE
+/**
+ * 每个 `apply` 一份，跟着插件实例走：四张会话表和它自己的建议线。
+ * 同一个进程里重载或并存两个实例时，不能共用模块级表/变量。
+ */
+function createManagerState() {
+  return {
+    lastReported: new Map(),
+    meterFaults: new Map(),
+    openRooms: new Map(),
+    closingRooms: new Map(),
+    adviceLine: METER_ADVICE,
+    disposed: false,
+  }
+}
+
+/** 卸载 / 重载后清掉这个实例的四张会话表，并挡住还在路上的旧回调。 */
+function disposeManagerState(state) {
+  state.disposed = true
+  state.lastReported.clear()
+  state.meterFaults.clear()
+  state.openRooms.clear()
+  state.closingRooms.clear()
+}
 
 /** Marker on the injected message, so nothing mistakes it for something the user wrote. */
 const METER_SOURCE_KIND = 'ctx-manager-meter'
-
-/** sessionId → the pressure this meter last reported (turn start or in-turn). */
-const lastReported = new Map()
 
 /**
  * In-turn reporting: a turn that runs many steps leaves the turn-start line as
@@ -310,26 +337,24 @@ const STEP_REPORT_DELTA = 30000
  * Why the meter last failed, per session. Kept instead of swallowed: a meter
  * that silently stops injecting looks exactly like a context that never grows.
  *
- * Keyed, because one plugin instance serves every session of this preset — an
- * unkeyed variable would print one session's failure inside another's
- * `structure` and clear the real one on the next success. The empty key holds a
- * failure that has no session yet (registration).
+ * The state is keyed by sessionId because one plugin instance serves every
+ * session of this preset. The empty key holds a failure that has no session yet
+ * (registration). `state.meterFaults` belongs to one plugin instance only.
  */
-const meterFaults = new Map()
 
 /** Record a meter failure for one session ('' when the session is unknown). */
-function noteFault(sessionId, reason) {
-  meterFaults.set(sessionId, reason)
+function noteFault(state, sessionId, reason) {
+  state.meterFaults.set(sessionId, reason)
 }
 
 /** The meter for this session is healthy again. */
-function clearFault(sessionId) {
-  meterFaults.delete(sessionId)
+function clearFault(state, sessionId) {
+  state.meterFaults.delete(sessionId)
 }
 
 /** Why the meter last failed for this session, or '' if it has not. */
-function faultOf(sessionId) {
-  return meterFaults.get(sessionId) ?? meterFaults.get('') ?? ''
+function faultOf(state, sessionId) {
+  return state.meterFaults.get(sessionId) ?? state.meterFaults.get('') ?? ''
 }
 
 /**
@@ -342,48 +367,54 @@ function faultOf(sessionId) {
  * path returns the untouched decision and records the reason.
  * @param {import('@deepseek-ai/cordis').Context} ctx - owning context.
  */
-function installMeter(ctx) {
+function installMeter(ctx, state) {
   try {
-    // Rooms and per-session bookkeeping live in module maps. Without this the
-    // entries of every finished session stay forever; the maps are keyed by
-    // session id and the host announces disposal.
+    // Per-session bookkeeping lives in this apply's state. Without this
+    // listener every finished session would stay in the maps; the host
+    // announces disposal. The outer effect clears the whole state on unload.
     try {
       ctx.on('session/disposed', (session) => {
         const sessionId = session && session.id ? String(session.id) : ''
         if (sessionId === '') return
-        openRooms.delete(sessionId)
-        closingRooms.delete(sessionId)
-        lastReported.delete(sessionId)
-        meterFaults.delete(sessionId)
+        state.openRooms.delete(sessionId)
+        state.closingRooms.delete(sessionId)
+        state.lastReported.delete(sessionId)
+        state.meterFaults.delete(sessionId)
       })
-    } catch {
-      // This release may not announce disposal; the maps then simply outlive it.
+    } catch (error) {
+      // Keep going without the listener, but don't hide that cleanup is missing.
+      noteFault(state, '', 'session/disposed 监听注册失败: ' + errorText(error))
     }
     ctx.effect(
       () =>
         ctx.on('agent/pre-step', async (payload, next) => {
+          // Unload may happen while this callback is queued or awaiting next().
+          // The listener is then removed by Cordis, but an in-flight callback
+          // must not repopulate the cleared tables or append a stale meter line.
+          if (state.disposed) return next()
           // The room settles before next(): the host builds this step's messages
           // from the surface after our append, so the step that follows an exit
           // no longer carries the worked-through stretch. Settling after next()
           // would push the closing replace one request too late.
           let settledRoom = false
           try {
-            settledRoom = settleRoom(ctx, payload) === true
+            settledRoom = settleRoom(ctx, payload, state) === true
           } catch (error) {
-            noteFault(sessionIdOf(payload), 'room: ' + errorText(error))
+            noteFault(state, sessionIdOf(payload), 'room: ' + errorText(error))
           }
           const decision = await next()
+          if (state.disposed) return decision
           try {
-            return attachMeter(ctx, payload, decision, settledRoom)
+            return attachMeter(ctx, payload, decision, state, settledRoom)
           } catch (error) {
-            noteFault(sessionIdOf(payload), 'pre-step: ' + errorText(error))
+            noteFault(state, sessionIdOf(payload), 'pre-step: ' + errorText(error))
             return decision
           }
         }),
       'ctx-manager: meter',
     )
   } catch (error) {
-    noteFault('', 'register: ' + errorText(error))
+    noteFault(state, '', 'register: ' + errorText(error))
   }
 }
 
@@ -391,29 +422,41 @@ function installMeter(ctx) {
  * Build the meter line and append it to this step's messages.
  * @returns the decision, changed only when a line was produced.
  */
-function attachMeter(ctx, payload, decision, afterRoom = false) {
-  if (!decision || decision.kind !== 'enter') return decision
+function attachMeter(ctx, payload, decision, state, afterRoom = false) {
+  if (state.disposed || !decision || decision.kind !== 'enter') return decision
+  const { lastReported } = state
   const step = stepOf(payload)
   const atTurnStart = step === 1
   const sessionId = sessionIdOf(payload)
   const agent = payload ? payload.agent : undefined
   const session = agent ? agent.session : undefined
   if (!session || typeof session !== 'object') {
-    noteFault(sessionId, 'payload.agent.session 拿不到')
+    noteFault(state, sessionId, 'payload.agent.session 拿不到')
     return decision
   }
   const meter = typeof ctx.get === 'function' ? ctx.get('tokenMeter') : undefined
-  const pressure = callMeter(meter, 'contextPressure', session)
-  if (!pressure.ok) {
-    noteFault(sessionId, pressure.reason)
-    return decision
+  // 收尾这一步不能用 pressureTokens：它是收尾前那次请求的实测。也不能用
+  // projectedTokens：contextPressure() 只返回 pressureTokens 和 contextWindow，
+  // 那个字段根本不在返回值里。改用 measure() 的 surfaceTokens（收尾后的表面，
+  // 「4 字符 1 token」口径），再补上中文密度修正和工具清单——和 context_inspect
+  // 的「预计 → 约」用同一套算法（estimatedNextRequest）。报出来的是「下一次
+  // 请求会有多大」，仍是估算，所以标「估算」；下一轮第一步回到实测。
+  let rawTokens
+  if (afterRoom) {
+    const measured = callMeter(meter, 'measure', session)
+    if (!measured.ok) {
+      noteFault(state, sessionId, 'measure: ' + measured.reason)
+      return decision
+    }
+    rawTokens = estimatedNextRequest(session, measured.value?.surfaceTokens)
+  } else {
+    const pressure = callMeter(meter, 'contextPressure', session)
+    if (!pressure.ok) {
+      noteFault(state, sessionId, pressure.reason)
+      return decision
+    }
+    rawTokens = pressure.value && typeof pressure.value.pressureTokens === 'number' ? pressure.value.pressureTokens : undefined
   }
-  const value = pressure.value
-  // pressureTokens 是「最近一次已结算请求」的数，收尾这一步它还是收尾前的值；
-  // 要报收尾后的大小，用 projectedTokens（token-meter 专门回答「下一次请求」）。
-  const rawTokens = afterRoom && value && typeof value.projectedTokens === 'number'
-    ? value.projectedTokens
-    : value && typeof value.pressureTokens === 'number' ? value.pressureTokens : undefined
   const tokens = typeof rawTokens === 'number' ? Math.round(rawTokens) : 0
   // 0 means "no settled call yet" (the very first step of a session); a line of
   // zeros would only teach the model to ignore the meter.
@@ -429,7 +472,11 @@ function attachMeter(ctx, payload, decision, afterRoom = false) {
     const grew = typeof previous === 'number' && tokens - previous >= STEP_REPORT_DELTA
     if (!grew) return decision
   }
-  if (sessionId !== '') lastReported.set(sessionId, tokens)
+  // 收尾这一步报的是估算，不能当下一轮的基线——下一轮第一步让它走 settledInputOf。
+  if (sessionId !== '') {
+    if (afterRoom) lastReported.delete(sessionId)
+    else lastReported.set(sessionId, tokens)
+  }
   const turn = Number(payload.turn)
   const messages = Array.isArray(decision.messages) ? decision.messages.slice() : []
   const suffix = atTurnStart ? '' : '-s' + step
@@ -437,7 +484,7 @@ function attachMeter(ctx, payload, decision, afterRoom = false) {
   const message = {
     id,
     role: 'user',
-    content: [{ type: 'text', text: meterText(turn, tokens, previous, atTurnStart ? '上一轮' : '上次', afterRoom) }],
+    content: [{ type: 'text', text: meterText(turn, tokens, previous, atTurnStart ? '上一轮' : '上次', afterRoom, state.adviceLine) }],
     source: { kind: METER_SOURCE_KIND, form: 'instructions' },
   }
   // A re-run of the same step (e.g. a plugin changed the prompt and the host
@@ -446,33 +493,63 @@ function attachMeter(ctx, payload, decision, afterRoom = false) {
   const existing = messages.findIndex((current) => current && current.id === id)
   if (existing >= 0) messages[existing] = message
   else messages.push(message)
-  clearFault(sessionId)
+  clearFault(state, sessionId)
   return { ...decision, messages }
 }
 
 /**
+ * 收尾那一步要报的「下一次请求会有多大」= 表面 4 字符口径 + 中文密度修正 +
+ * 工具清单。和 context_inspect 的「预计 → 约」同一套算法：中文字符数按
+ * renderStructure 的 surfaceCjk 规则取（assistant 走 assistantChunks 三块，
+ * 其余走 charSplitOf），先取整再加工具清单。工具清单读不到就不加——
+ * headerToolsPrice 返回 undefined，不能当 0 以外的数猜。
+ */
+function estimatedNextRequest(session, surfaceTokens) {
+  if (typeof surfaceTokens !== 'number' || !Number.isFinite(surfaceTokens)) return undefined
+  let cjk = 0
+  const nodes = session && session.surface && Array.isArray(session.surface.nodes) ? session.surface.nodes : []
+  for (const seq of nodes) {
+    const event = eventAt(session, seq)
+    const message = event ? messageOf(event) : undefined
+    if (!message) continue
+    if (event.type === 'assistant/message') {
+      const chunks = assistantChunks(message)
+      cjk += chunks.reasoning.cjk + chunks.answer.cjk + chunks['tool-call'].cjk
+    } else {
+      cjk += charSplitOf(message).cjk
+    }
+  }
+  let total = Math.round(surfaceTokens + cjk * CJK_EXTRA_PER_CHAR)
+  const tools = headerToolsPrice(session)
+  if (tools !== undefined) total += tools.tokens
+  return total
+}
+
+/**
  * One line: which turn, how big, how close to the ceiling, how it moved.
- * Chinese because the user reads these. The number is the real `pressureTokens`;
- * the "4 characters = 1 token" heuristic undercounts Chinese by about 2.4x and
- * is never used as the main figure.
+ * Chinese because the user reads these. Outside the room-close step the number is the real
+ * `pressureTokens`. The room-close step is the exception: `pressureTokens` is still the
+ * pre-close call, so it reports `estimatedNextRequest` instead (post-close surface +
+ * CJK density correction + tool schemas) and marks it 估算. The plain "4 characters = 1
+ * token" heuristic alone would undercount Chinese by about 2.4x; that correction is
+ * already applied, the number is only an estimate because it is not provider-measured.
  *
  * The ceiling is labelled 兜底线 ("fallback line"), never "window". A reader
  * who also sees `context_inspect` reporting the real window (1,048,576) would
  * otherwise meet two denominators with no way to tell them apart, and guess
  * wrong about which one is the model's limit.
  */
-function meterText(turn, tokens, previous, previousLabel = '上一轮', afterRoom = false) {
+function meterText(turn, tokens, previous, previousLabel = '上一轮', afterRoom = false, adviceLine = METER_ADVICE) {
   const parts = []
   parts.push(`第 ${Number.isFinite(turn) && turn > 0 ? turn : '?'} 轮`)
-  parts.push(`${numberText(tokens)} tokens${afterRoom ? '（预计）' : ''}`)
-  const adviceLabel = meterAdviceLine % 10000 === 0 ? `${meterAdviceLine / 10000} 万` : numberText(meterAdviceLine)
-  parts.push(`${((tokens / meterAdviceLine) * 100).toFixed(1)}%（${adviceLabel}建议线）`)
+  parts.push(`${numberText(tokens)} tokens${afterRoom ? '（估算）' : ''}`)
+  const adviceLabel = adviceLine % 10000 === 0 ? `${adviceLine / 10000} 万` : numberText(adviceLine)
+  parts.push(`${((tokens / adviceLine) * 100).toFixed(1)}%（${adviceLabel}建议线）`)
   if (typeof previous === 'number' && Number.isFinite(previous)) {
     const delta = tokens - previous
     // 0 多半是「重启后拿上次请求比，其实是同一个数」，不是「没增长」，所以不显示。
-    if (delta !== 0) parts.push(`比${previousLabel} ${delta >= 0 ? '+' : '-'}${numberText(Math.abs(delta))}`)
-    // 收尾这一步：上一条报的是收尾前的量，差额就是整理室收掉的。
-    if (afterRoom && delta < 0) parts.push(`整理室收掉一段（约 ${numberText(Math.abs(delta))} t）`)
+    // 收尾这一步是表面估算对实测值，两个口径，不相减——差值不报。
+    if (!afterRoom && delta !== 0) parts.push(`比${previousLabel} ${delta >= 0 ? '+' : '-'}${numberText(Math.abs(delta))}`)
   }
   const head = afterRoom ? '[上下文仪表·整理室收尾后]' : '[上下文仪表]'
   return ['<system-reminder>', `${head} ${parts.join(' · ')}`, '</system-reminder>'].join('\n')
@@ -485,10 +562,19 @@ const ROOM_SOURCE_KIND = 'ctx-manager-room'
 const ROOM_DEFAULT_NOTE = '这里整理过一次，整理过程已收走。'
 /** The open room gives way to the fallback at this share of the ceiling. */
 const ROOM_CANCEL_RATIO = 0.9
-/** sessionId → startSeq of an open room. */
-const openRooms = new Map()
-/** sessionId → { startSeq, note } of a room that exited and awaits closing. */
-const closingRooms = new Map()
+// 整理室的两张表在 state 里：sessionId → startSeq（开着）/
+// { startSeq, note }（已退出、等下一步收尾）。下面用局部名方便读。
+
+/**
+ * start / end / cancel for one session's room.
+ *
+ * A room is a boundary, not a container: everything after `start` is ordinary
+ * history while it is open, and the closing replace is what removes it. That is
+ * why entering again is idempotent and why `cancel` costs nothing to undo — the
+ * only state is one seq per session, in this apply's memory. A restart drops
+ * it; the next `start` then opens a fresh room instead of silently resuming a
+ * point that is no longer tracked.
+ */
 
 /**
  * start / end / cancel for one session's room.
@@ -500,7 +586,8 @@ const closingRooms = new Map()
  * `start` then opens a fresh room instead of silently resuming a point that is
  * no longer tracked.
  */
-function roomAction(_ctx, args, exec) {
+function roomAction(_ctx, args, exec, state) {
+  const { openRooms, closingRooms } = state
   const input = isRecord(args) ? args : {}
   const action = typeof input.action === 'string' ? input.action : ''
   const session = exec?.agent?.session
@@ -590,7 +677,9 @@ function roomAction(_ctx, args, exec) {
  * enough, the room drops its boundary and leaves the stretch as ordinary
  * history, so the fallback compacts one whole instead of two competing rewrites.
  */
-function settleRoom(ctx, payload) {
+function settleRoom(ctx, payload, state) {
+  if (state.disposed) return false
+  const { openRooms, closingRooms } = state
   const session = payload?.agent?.session
   if (!session || typeof session !== 'object') return
   const sessionId = session.id ? String(session.id) : ''
@@ -613,7 +702,7 @@ function settleRoom(ctx, payload) {
           `整理间没收成：${errorText(error)}。整理过程留在上下文里，交给兜底压缩。`,
         )
       } catch (noteError) {
-        noteFault(sessionId, 'room: ' + errorText(error) + ' / 留话也失败: ' + errorText(noteError))
+        noteFault(state, sessionId, 'room: ' + errorText(error) + ' / 留话也失败: ' + errorText(noteError))
       }
       // 失败分支没有替换、上下文没变，别补「收尾后」仪表——那会和「没收成」矛盾。
       return false
@@ -717,10 +806,16 @@ function stepOf(payload) {
   return raw === null || raw === undefined || !Number.isFinite(step) ? 1 : step
 }
 
-/** The session this step belongs to, as a map key; '' when the host gives none. */
+/**
+ * The session this step belongs to, as a map key; '' when the host gives none.
+ * Prefer the session object so this key matches what `session/disposed` clears.
+ * Agent.id is the same id in the installed host, but it is only the fallback here.
+ */
 function sessionIdOf(payload) {
   const agent = payload ? payload.agent : undefined
-  const id = agent ? agent.id : undefined
+  const session = agent ? agent.session : undefined
+  const sessionId = session ? session.id : undefined
+  const id = sessionId === undefined || sessionId === null ? (agent ? agent.id : undefined) : sessionId
   return id === undefined || id === null ? '' : String(id)
 }
 
@@ -730,7 +825,7 @@ function errorText(error) {
 
 // ── tool body ────────────────────────────────────────────────────────────────
 
-function inspect(ctx, args, exec) {
+function inspect(ctx, args, exec, state) {
   const input = isRecord(args) ? args : {}
   const view = input.view === undefined || input.view === null ? 'structure' : input.view
   if (typeof view !== 'string' || !VIEWS.includes(view)) {
@@ -773,7 +868,7 @@ function inspect(ctx, args, exec) {
     case 'past':
       return { text: renderPast(session, from, to, surface) }
     default:
-      return { text: renderStructure(session, surface, tokenMeter) }
+      return { text: renderStructure(session, surface, tokenMeter, state) }
   }
 }
 
@@ -831,8 +926,13 @@ function parseEditSpans(input) {
  * sizes back and decides for itself. Saving context only pays when the whole of
  * the work shrinks, and only the caller can price that (dsh-doc, `tool-design`).
  */
-function editContext(ctx, args, exec) {
+function editContext(ctx, args, exec, state) {
+  const { openRooms } = state
   const input = isRecord(args) ? args : {}
+  if (input.dryRun !== undefined && typeof input.dryRun !== 'boolean') {
+    throw new Error('context_edit: dryRun 只认 true/false——不传就是照常写入；传别的值按拒绝处理，不会悄悄写入。')
+  }
+  const wantDryRun = input.dryRun === true
   const spans = parseEditSpans(input)
   const agent = exec?.agent
   const session = agent?.session
@@ -918,7 +1018,7 @@ function editContext(ctx, args, exec) {
   const totalShadowed = plans.flatMap((plan) => plan.shadowedSeqs)
   const totalBefore = measured.ok ? coveredTokens(measured.value, totalShadowed) : undefined
 
-  if (typeof session.append !== 'function') {
+  if (!wantDryRun && typeof session.append !== 'function') {
     throw new Error('context_edit: 这个会话写不进事件（append 不可用），改不了')
   }
   // One batch, not a loop: the host validates every candidate before it commits
@@ -954,6 +1054,19 @@ function editContext(ctx, args, exec) {
   const addedChars = plans.reduce((sum, plan) => sum + plan.text.length, 0)
   const surfaceAfterChars = surfaceChars - removedChars + addedChars
 
+  // 试运行：校验与估算都已完成，只差不写。
+  if (wantDryRun) {
+    for (const plan of plans) {
+      const priced = callMeter(meter, 'estimateMessage', plan.message)
+      plan.afterTokens = priced.ok && typeof priced.value === 'number' ? priced.value : undefined
+    }
+    const totalAfter = plans.every((plan) => plan.afterTokens !== undefined)
+      ? plans.reduce((sum, plan) => sum + plan.afterTokens, 0)
+      : undefined
+    const fault = measured.ok ? '' : measured.reason
+    return { text: editReport(plans, totalBefore, totalAfter, fault, surfaceAfterChars, true) }
+  }
+
   try {
     session.append(inputs)
   } catch (error) {
@@ -977,27 +1090,30 @@ function editContext(ctx, args, exec) {
  * surface order once a replace has happened. No verdict; whether the trade
  * was worth it is the caller's to judge.
  */
-function editReport(plans, before, after, fault, surfaceAfterChars) {
+function editReport(plans, before, after, fault, surfaceAfterChars, dry = false) {
   const ordered = [...plans].sort((a, b) => a.inputIndex - b.inputIndex)
   const lines = []
+  const verb = dry ? '若执行：会改' : '已改'
+  const tailNote = dry ? '试运行不写' : 'view=past 读得回'
+  if (dry) lines.push('（试运行：以下都是预估，上下文没有改动）')
   if (ordered.length === 1) {
     const plan = ordered[0]
-    lines.push(`已改表面第 ${plan.fromIdx + 1}..${plan.toIdx + 1} 条（${plan.shadowedSeqs.length} 个节点）`)
+    lines.push(`${verb}表面第 ${plan.fromIdx + 1}..${plan.toIdx + 1} 条（${plan.shadowedSeqs.length} 个节点）`)
     // The numeric span, not the surface position: `past` filters by seq value,
     // and the two are not the same numbering once a replace has happened. This
     // is what a pointer in the replacement text would have to cite, so it is
     // handed back whether or not the caller decides to write one.
-    lines.push(`原文在 seq ${seqSpan(plan.shadowedSeqs)} · view=past 读得回`)
+    lines.push(`原文在 seq ${seqSpan(plan.shadowedSeqs)} · ${tailNote}`)
     lines.push(`tokens：${sizeText(plan.beforeTokens, plan.afterTokens, fault)}`)
   } else {
     const count = ordered.reduce((sum, plan) => sum + plan.shadowedSeqs.length, 0)
-    lines.push(`已改 ${ordered.length} 处（共 ${count} 个节点，按你给的顺序）`)
+    lines.push(`${verb} ${ordered.length} 处（共 ${count} 个节点，按你给的顺序）`)
     for (const plan of ordered) {
-      lines.push(`  第 ${plan.inputIndex + 1} 处（原文 seq ${seqSpan(plan.shadowedSeqs)}）· 表面第 ${plan.fromIdx + 1}..${plan.toIdx + 1} 条（${plan.shadowedSeqs.length} 个节点）：${sizeText(plan.beforeTokens, plan.afterTokens, fault)}`)
+      lines.push(`  第 ${plan.inputIndex + 1} 处（原文 seq ${seqSpan(plan.shadowedSeqs)}）· 表面第 ${plan.fromIdx + 1}..${plan.toIdx + 1} 条（${plan.shadowedSeqs.length} 个节点）：${sizeText(plan.beforeTokens, plan.afterTokens, fault)}${dry ? ' · 试运行不写' : ''}`)
     }
     lines.push(`合计：${sizeText(before, after, fault)}`)
   }
-  if (Number.isFinite(surfaceAfterChars)) lines.push(`改后表面约 ${charText(surfaceAfterChars)}（估算）`)
+  if (Number.isFinite(surfaceAfterChars)) lines.push(`${dry ? '若执行，' : ''}改后表面约 ${charText(surfaceAfterChars)}（估算）`)
   return lines.join('\n')
 }
 
@@ -1452,7 +1568,8 @@ function assistantChunks(message) {
   return chunks
 }
 
-function renderStructure(session, surface, meter) {
+function renderStructure(session, surface, meter, state) {
+  const { adviceLine } = state
   const nodes = surface.nodes
   const measured = callMeter(meter, 'measure', session)
   const pressured = callMeter(meter, 'contextPressure', session)
@@ -1570,7 +1687,7 @@ function renderStructure(session, surface, meter) {
   const press = pressure && typeof pressure.pressureTokens === 'number' ? pressure.pressureTokens : undefined
   if (window !== undefined) {
     lines.push(`窗口 ${numberText(window)} tokens${press === undefined ? '' : ` · 最近一次请求压力 ${numberText(press)} tokens`}`)
-    lines.push(`仪表盘的分母 ${numberText(meterAdviceLine)} 是建议线（到这个量就该考虑压缩），不是窗口；兜底线按窗口的 ${Math.round(FALLBACK_RATIO * 100)}% 算约 ${numberText(Math.round(window * FALLBACK_RATIO))}，两者都不是模型限制。仪表盘报的是 prompt 侧（不含回复）。`)
+    lines.push(`仪表盘的分母 ${numberText(adviceLine)} 是建议线（到这个量就该考虑压缩），不是窗口；兜底线按窗口的 ${Math.round(FALLBACK_RATIO * 100)}% 算约 ${numberText(Math.round(window * FALLBACK_RATIO))}，两者都不是模型限制。仪表盘报的是 prompt 侧（不含回复）。`)
   } else if (press !== undefined) {
     lines.push(`最近一次请求压力 ${numberText(press)} tokens`)
   } else if (!pressured.ok) {
@@ -1608,7 +1725,7 @@ function renderStructure(session, surface, meter) {
   }
   const replaces = typeof surface.replaceGeneration === 'number' ? surface.replaceGeneration : 0
   lines.push(`位置替换 ${replaces} 次${replaces > 0 ? '（谁改的、被遮蔽了多少、原文在哪，用 past 看）' : ''}`)
-  const meterFaultText = faultOf(String(session.id ?? ''))
+  const meterFaultText = faultOf(state, String(session.id ?? ''))
   if (meterFaultText !== '') lines.push(`仪表盘最近一次失败：${meterFaultText}`)
   return lines.join('\n')
 }

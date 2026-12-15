@@ -1,7 +1,10 @@
 /** 离线验证 dsh-ctx-manager 的 context_edit。 */
+import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 const mod = await import(new URL('../index.js', import.meta.url).href)
+// 搬家后的新版内置描述全文快照。
+const defaults = JSON.parse(readFileSync(new URL('./default-prompts.json', import.meta.url), 'utf8'))
 
 // ── 假会话：0 系统 / 1 用户 / 2 助手(调用) / 3 结果 / 4 用户 / 5 助手(调用) / 6 结果 / 7 用户
 const PRICES = [1930, 14, 77, 500, 20, 90, 800, 30]
@@ -94,7 +97,7 @@ async function rejects(args, label) {
 
 check('两个工具都注册了', registered.has('context_inspect') && registered.has('context_edit'), [...registered.keys()].join(','))
 check('context_edit 不再提缓存代价', !(registered.get('context_edit')?.description ?? '').includes('缓存失效') && !(registered.get('context_edit')?.description ?? '').includes('净省'), '')
-check('context_edit 没有承诺必须更小', registered.get('context_edit')?.description?.match(/改大也照写/), '')
+check('context_edit 描述是新版全文', registered.get('context_edit')?.description === defaults.edit, registered.get('context_edit')?.description?.slice(0, 40))
 check('context_edit 只给一种形状', registered.get('context_edit')?.parameters?.required?.join(',') === 'edits' && !('from' in registered.get('context_edit').parameters.properties), JSON.stringify(Object.keys(registered.get('context_edit')?.parameters?.properties ?? {})))
 
 // 正常替换：单处用 edits 数组（从 2 到 3，一次完整的工具调用与结果）
@@ -254,6 +257,69 @@ check('返回报改后表面大小', nOut.text.includes('改后表面约') && !n
 const inspect = registered.get('context_inspect')
 const structure = await inspect.execute({}, { agent: { id: 'sess-1', session } })
 check('context_inspect 还能用', (structure.text.includes('估算 ·') || structure.text.includes('实测 ·')) && structure.text.includes('窗口'), structure.text.split('\n')[0])
+
+// dryRun：只预估不写入
+const drySession = makeSession()
+const beforeDry = appends.length
+const dryOut = await registered.get('context_edit').execute(
+  { edits: [{ from: 1, to: 1, text: '试试看' }], dryRun: true },
+  { agent: { id: 's-dry', session: drySession } },
+)
+check('dryRun 不写入', appends.length === beforeDry, dryOut.text)
+check('dryRun 报试运行与预计', dryOut.text.includes('试运行') && dryOut.text.includes('若执行'), dryOut.text)
+check('dryRun 报 token 预估', /tokens：\d/.test(dryOut.text), dryOut.text)
+
+// dryRun 与真实写入的落位一致
+const realSession = makeSession()
+const realOut = await registered.get('context_edit').execute(
+  { edits: [{ from: 1, to: 1, text: '试试看' }] },
+  { agent: { id: 's-real', session: realSession } },
+)
+check('dryRun 与实写落位一致', realOut.text.includes('已改表面第 2..2 条') && dryOut.text.includes('若执行：会改表面第 2..2 条'), realOut.text + ' | ' + dryOut.text)
+
+// dryRun 也走全部校验：拆开工具对的区间照样拒绝
+await rejects({ edits: [{ from: 3, to: 6, text: 'x' }], dryRun: true }, 'dryRun 下拆开调用对也拒绝')
+
+// dryRun 不依赖 append：没有 append 的会话也能预估
+const noAppend = { seq: 8, surface: { nodes: [0, 1, 2, 3, 4, 5, 6, 7], replaceGeneration: 0 }, eventAt: (seq) => events.get(seq) }
+const noAppendDry = await registered.get('context_edit').execute(
+  { edits: [{ from: 1, to: 1, text: 'x' }], dryRun: true },
+  { agent: { id: 's-na', session: noAppend } },
+)
+check('append 不可用时 dryRun 仍能预估', noAppendDry.text.includes('试运行') && noAppendDry.text.includes('若执行'), noAppendDry.text)
+
+// 同一会话正常写入仍要求 append
+try {
+  await registered.get('context_edit').execute({ edits: [{ from: 1, to: 1, text: 'x' }] }, { agent: { id: 's-na2', session: noAppend } })
+  check('append 不可用时正常写入会拒绝', false, '没有抛错')
+} catch (error) {
+  check('append 不可用时正常写入会拒绝', /append/.test(error.message), error.message)
+}
+
+// estimateMessage 不可用：报量不出来，不崩溃
+const savedEstimate = meter.estimateMessage
+meter.estimateMessage = () => {
+  throw new Error('estimate 不可用')
+}
+try {
+  const noEstimateOut = await registered.get('context_edit').execute(
+    { edits: [{ from: 1, to: 1, text: 'x' }], dryRun: true },
+    { agent: { id: 's-ne', session: makeSession() } },
+  )
+  check('estimateMessage 不可用时 dryRun 报量不出来', noEstimateOut.text.includes('量不出来'), noEstimateOut.text)
+} finally {
+  meter.estimateMessage = savedEstimate
+}
+
+// 多处 edits 的 dryRun：逐处行与合计都带试运行口径
+const multiDry = await registered.get('context_edit').execute(
+  { edits: [{ from: 2, to: 3, text: '第一处' }, { from: 7, to: 7, text: '第二处' }], dryRun: true },
+  { agent: { id: 's-md', session: makeSession() } },
+)
+check('多处 dryRun 每处带试运行标记', multiDry.text.includes('若执行：会改 2 处') && multiDry.text.includes('试运行不写') && multiDry.text.includes('合计：'), multiDry.text)
+
+// 非布尔 dryRun 拒绝，防止「传错值变成真写入」
+await rejects({ edits: [{ from: 1, to: 1, text: 'x' }], dryRun: 'true' }, 'dryRun 非布尔会拒绝')
 
 for (const r of results) {
   console.log((r.ok ? 'PASS  ' : 'FAIL  ') + r.label + (r.ok ? '' : '  → ' + r.detail))

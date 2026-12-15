@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "上下文管理",
-    "description": "在宿主层挂载三个工具：查看上下文（context_inspect）、改写上下文（context_edit）、整理室（context_room），外加每轮一行的上下文仪表。",
+    "description": "上下文管理：查看上下文（context_inspect）、改写上下文（context_edit），外加每轮一行的上下文仪表；整理室（context_room）默认关闭，在配置里设 room.enabled: true 后才有。",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -76,10 +76,9 @@ function makeCtx(pressure) {
           return {
             pressureTokens: pressure.value,
             contextWindow: pressure.window ?? 1048576,
-            ...(pressure.projected !== undefined ? { projectedTokens: pressure.projected } : {}),
           }
         },
-        measure() { return { totalTokens: pressure.value, surfaceTokens: 0, nodes: [], baseline: { kind: 'usage' } } },
+        measure() { return { totalTokens: pressure.value, surfaceTokens: pressure.surface ?? 0, nodes: [], baseline: { kind: 'usage' } } },
         estimateMessage() { return 10 },
       }
     },
@@ -130,9 +129,13 @@ async function run() {
     const nodesBefore = s.nodes.length
     const eventsBefore = s.events.size
     // 收尾发生在轮中（第 2 步）：正常轮内不够 3 万不发仪表，收尾这一步要补一行。
-    // 报的是收尾后的大小（projectedTokens），不是收尾前那次请求的 pressureTokens。
+    // 报的是收尾后表面的估算（measure().surfaceTokens + 中文修正），不是收尾前
+    // 那次请求的 pressureTokens（value）。surface 独立可配，才验得出用的是哪个。
     pressure.value = 5000
-    pressure.projected = 300
+    pressure.surface = 300
+    // 工具清单也算进去：headerToolsPrice = ceil(JSON.stringify(tools).length / 4) + 4
+    // = ceil(14 / 4) + 4 = 8。
+    s.session.requestHeader = () => ({ tools: [{ name: 'x' }] })
     const settledDecision = await step(ctx, s.session, pressure, [], 2)
     const closeEvent = s.events.get(s.session.seq)
     check('收尾写了一条 replace', closeEvent && closeEvent.surfaceOp && closeEvent.surfaceOp.op === 'replace', closeEvent?.surfaceOp)
@@ -143,7 +146,11 @@ async function run() {
     check('表面被收窄', s.nodes.length === nodesBefore - (beforeSeq - startSeq + 1) + 1, s.nodes.length)
     check('收尾进表面', s.nodes.includes(closeEvent.seq), s.nodes)
     check('收尾那一步补发仪表', settledDecision.messages.some((m) => JSON.stringify(m).includes('整理室收尾后')), settledDecision.messages)
-    check('收尾那一步报收尾后的大小', settledDecision.messages.some((m) => JSON.stringify(m).includes('300 tokens')), settledDecision.messages)
+    const settledText = settledDecision.messages.map((m) => m?.content?.[0]?.text ?? '').join('\n')
+    const settledNumber = Number((settledText.match(/([\d,]+) tokens（估算）/) ?? [])[1]?.replace(/,/g, ''))
+    // 332 = 300（surface）+ round(37 × 0.65)（收尾后表面 37 个中文字）+ 8（工具清单）。
+    // 收尾前是 21 个中文字，算错表面会给 314；不加中文修正会给 308；不加工具给 324。
+    check('收尾那一步报收尾后的大小', settledNumber === 332, settledDecision.messages)
 
     // 再走一步：不会重复收尾，也不重复补发仪表
     const seqAfter = s.session.seq

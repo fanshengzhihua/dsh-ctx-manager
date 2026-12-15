@@ -1,7 +1,7 @@
 {
   "name": "dsh-ctx-manager",
-  "version": "0.1.0",
-  "description": "Context tools for DeepSeek Harness: inspect the context, rewrite a range of it, and condense a stretch of process into one line — plus a per-turn context meter.",
+  "version": "0.1.1",
+  "description": "Context tools for DeepSeek Harness: inspect the context, rewrite a range of it, an optional context_room (disabled by this bundle unless enabled in config), and a per-turn context meter.",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -18,6 +18,8 @@
     "prompt",
     "icon.svg",
     "README.md",
+    "结构.md",
+    "地图.md",
     "CHANGELOG.md",
     "scripts",
     "tests"

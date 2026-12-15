@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Context manager",
-    "description": "Mounts three tools at the host plane: context_inspect (read the context), context_edit (rewrite a range), context_room (work on a stretch and close it into one note), plus a one-line context meter each turn.",
+    "description": "Context manager: context_inspect (read the context), context_edit (rewrite a range), and a one-line context meter each turn. context_room is optional and disabled by default; enable it with room.enabled: true.",
     "detail": "docs/DETAIL.md"
   }
 }
